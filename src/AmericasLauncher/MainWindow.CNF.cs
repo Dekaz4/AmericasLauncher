@@ -497,17 +497,50 @@ public partial class MainWindow
     private void CnfGitHub_Click(object sender, RoutedEventArgs e) =>
         Process.Start(new ProcessStartInfo(CnfIsCommunity ? CommunityPageFor(CnfActive) : CnfPage) { UseShellExecute = true });
 
-    private void CnfInstall_Click(object sender, RoutedEventArgs e) => CnfInstallMenu.IsOpen = true;
+    private void CnfInstall_Click(object sender, RoutedEventArgs e)
+    {
+        var community = CnfActive == CnfRunner.Community;
+        CnfInstallLastButton.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
+        CnfInstallNvidiaButton.Visibility = community ? Visibility.Visible : Visibility.Collapsed;
+        CnfInstallAmdButton.Visibility = community ? Visibility.Visible : Visibility.Collapsed;
+        CnfInstallMenu.IsOpen = true;
+    }
 
-    private async void CnfInstallLast_Click(object sender, RoutedEventArgs e)
+    private async void CnfInstallLast_Click(object sender, RoutedEventArgs e) => await CnfInstallLatestAsync(null);
+    private async void CnfInstallLastNvidia_Click(object sender, RoutedEventArgs e) => await CnfInstallLatestAsync(false);
+    private async void CnfInstallLastAmd_Click(object sender, RoutedEventArgs e) => await CnfInstallLatestAsync(true);
+
+    private async Task CnfInstallLatestAsync(bool? amd)
     {
         CnfInstallMenu.IsOpen = false;
-        if (_cnfLatestTag == null || _cnfLatestUrl == null)
+        if (_cnfBusy || _cnfRunning || amd.HasValue != (CnfActive == CnfRunner.Community)) return;
+        _cnfBusy = true;
+        _cnfNote = "Loading releases...";
+        UpdateCnfState();
+        string? tag = null;
+        string? url = null;
+        try
         {
-            var found = CnfIsCommunity ? await CommunityFetchLatestAsync() : await CnfFetchLatestAsync();
-            if (!found) { UpdateCnfState(); return; }
+            var found = CnfIsCommunity ? await CommunityFetchLatestAsync(amd) : await CnfFetchLatestAsync();
+            if (found)
+            {
+                tag = _cnfLatestTag;
+                url = _cnfLatestUrl;
+                _cnfNote = null;
+            }
         }
-        await CnfInstallAsync(_cnfLatestTag!, _cnfLatestUrl!);
+        finally
+        {
+            // The chosen package might not match the currently installed vendor.
+            if (amd.HasValue)
+            {
+                _cnfLatestTag = null;
+                _cnfLatestUrl = null;
+            }
+            _cnfBusy = false;
+            UpdateCnfState();
+        }
+        if (tag != null && url != null) await CnfInstallAsync(tag, url, amd);
     }
 
     /// <summary>Install old: lists the releases with a larp.zip and installs the one picked.</summary>
@@ -518,7 +551,7 @@ public partial class MainWindow
         _cnfBusy = true;
         _cnfNote = "Loading releases...";
         UpdateCnfState();
-        var list = new List<(string Tag, string Url, bool Pre)>();
+        var list = new List<(string Tag, string Url, bool Pre, bool? Amd)>();
         try
         {
             var releases = CnfIsCommunity
@@ -528,10 +561,20 @@ public partial class MainWindow
                 foreach (var release in releases.EnumerateArray())
                 {
                     var tag = JsonText(release, "tag_name");
-                    var url = CnfIsCommunity ? CommunityPickerUrl(CnfActive, release, tag) : CnfAssetUrl(release);
-                    if (tag.Length == 0 || url.Length == 0) continue;
-                    var pre = release.TryGetProperty("prerelease", out var p) && p.ValueKind == System.Text.Json.JsonValueKind.True;
-                    list.Add((tag, url, pre));
+                    if (tag.Length == 0) continue;
+                    var pre = CommunityPrerelease(release);
+                    if (CnfActive == CnfRunner.Community)
+                    {
+                        var nvidia = CommunityFullUrl(release);
+                        var amd = CommunityFullUrl(release, amd: true);
+                        if (nvidia.Length > 0) list.Add((tag, nvidia, pre, false));
+                        if (amd.Length > 0) list.Add((tag, amd, pre, true));
+                    }
+                    else
+                    {
+                        var url = CnfActive == CnfRunner.Amd ? AmdZipUrl(release) : CnfAssetUrl(release);
+                        if (url.Length > 0) list.Add((tag, url, pre, null));
+                    }
                 }
         }
         catch (Exception ex)
@@ -552,9 +595,12 @@ public partial class MainWindow
 
         var win = NewDialog("Install an older version", 520, 560);
         var stack = new StackPanel();
-        foreach (var (tag, url, pre) in list)
+        foreach (var (tag, url, pre, amd) in list)
         {
-            var label = tag + (pre ? "  (experimental)" : "") + (string.Equals(tag, CnfActiveTag, StringComparison.OrdinalIgnoreCase) ? "  (installed)" : "");
+            var installed = string.Equals(tag, CnfActiveTag, StringComparison.OrdinalIgnoreCase)
+                && (!amd.HasValue || amd.Value == _config.CnfCommunityInstalledAmd);
+            var label = tag + (amd.HasValue ? (amd.Value ? "  (AMD)" : "  (NVIDIA)") : "")
+                + (pre ? "  (experimental)" : "") + (installed ? "  (installed)" : "");
             var button = new Button
             {
                 Content = label,
@@ -566,7 +612,7 @@ public partial class MainWindow
             button.Click += async (_, _) =>
             {
                 win.Close();
-                await CnfInstallAsync(tag, url);
+                await CnfInstallAsync(tag, url, amd);
             };
             stack.Children.Add(button);
         }
@@ -602,13 +648,23 @@ public partial class MainWindow
         win.ShowDialog();
     }
 
-    private async Task CnfInstallAsync(string tag, string url)
+    private async Task CnfInstallAsync(string tag, string url, bool? amd = null)
     {
         if (_cnfBusy || _cnfRunning)
         {
             _cnfNote = $"Install skipped: CNF is busy (busy={_cnfBusy}, running={_cnfRunning}).";
             UpdateCnfState();
             return;
+        }
+        if (CnfActive == CnfRunner.Community && amd.HasValue && CnfInstalled
+            && amd != _config.CnfCommunityInstalledAmd)
+        {
+            var vendor = amd.Value ? "AMD" : "NVIDIA";
+            if (LocBox.Show(
+                $"Install the {vendor} package over the existing Community CNF-Larp folder? "
+                + "Existing saves and mods are preserved, but files and shader caches from a previous GPU package may remain. "
+                + "Back up the current folder before switching GPU packages.",
+                "CNF", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         }
         var zipPath = Path.Combine(Path.GetTempPath(),
             CnfIsCommunity ? CommunityFileName(url) : "AmericasLauncher-larp.zip");
@@ -645,8 +701,10 @@ public partial class MainWindow
                 }
             }
             CnfActiveTag = tag;
+            if (CnfActive == CnfRunner.Community && amd.HasValue) _config.CnfCommunityInstalledAmd = amd.Value;
             _configService.Save(_config);
-            _cnfLatestTag = tag;
+            _cnfLatestTag = null;
+            _cnfLatestUrl = null;
             _cnfNote = null;
             CnfLog($"Installed CNF {tag} into {dir}.");
             await CnfConfigureAsync();

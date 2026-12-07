@@ -50,7 +50,8 @@ public partial class MainWindow
             }
             if (name.EndsWith("-windows-nvidia-FULL.zip", StringComparison.OrdinalIgnoreCase))
                 return url;
-            if (name.EndsWith("-windows-FULL.zip", StringComparison.OrdinalIgnoreCase))
+            if (name.EndsWith("-windows-FULL.zip", StringComparison.OrdinalIgnoreCase)
+                && !JsonText(release, "tag_name").Contains("-amd", StringComparison.OrdinalIgnoreCase))
                 windowsFull ??= url;
         }
         return windowsFull ?? "";
@@ -72,32 +73,31 @@ public partial class MainWindow
         return "";
     }
 
-    /// <summary>The download that Install uses for a release of the given community runner.</summary>
-    private static string CommunityDownloadUrl(CnfRunner runner, JsonElement release) =>
-        runner == CnfRunner.Amd ? AmdZipUrl(release) : CommunityFullUrl(release);
-
-    // The version picker also lists explicitly tagged AMD previews. Never use them for Install latest.
-    private static string CommunityPickerUrl(CnfRunner runner, JsonElement release, string tag) =>
-        runner == CnfRunner.Community && tag.Contains("-amd", StringComparison.OrdinalIgnoreCase)
-            ? CommunityFullUrl(release, amd: true)
-            : CommunityDownloadUrl(runner, release);
+    private static bool CommunityPrerelease(JsonElement release) =>
+        release.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True;
 
     /// <summary>Finds the newest release that has a downloadable zip and keeps its tag and download.</summary>
-    private async Task<bool> CommunityFetchLatestAsync()
+    private async Task<bool> CommunityFetchLatestAsync(bool? amd = null)
     {
         try
         {
-            var releases = await GetCommunityApiAsync(CnfActive, "releases?per_page=30");
+            var runner = CnfActive;
+            var forAmd = amd ?? _config.CnfCommunityInstalledAmd ?? false;
+            var releases = await GetCommunityApiAsync(runner, "releases?per_page=30");
             if (releases.ValueKind == JsonValueKind.Array)
                 foreach (var release in releases.EnumerateArray())
                 {
-                    var url = CommunityDownloadUrl(CnfActive, release);
-                    if (url.Length == 0) continue;
-                    _cnfLatestTag = JsonText(release, "tag_name");
+                    if (runner == CnfRunner.Community && CommunityPrerelease(release)) continue;
+                    var tag = JsonText(release, "tag_name");
+                    var url = runner == CnfRunner.Amd ? AmdZipUrl(release) : CommunityFullUrl(release, forAmd);
+                    if (tag.Length == 0 || url.Length == 0) continue;
+                    _cnfLatestTag = tag;
                     _cnfLatestUrl = url;
                     return true;
                 }
-            throw new InvalidOperationException("no release has a downloadable zip.");
+            throw new InvalidOperationException(runner == CnfRunner.Community
+                ? $"no stable release has a Windows FULL package for {(forAmd ? "AMD" : "NVIDIA")}."
+                : "no release has a downloadable zip.");
         }
         catch (Exception ex)
         {

@@ -423,6 +423,7 @@ public partial class MainWindow : Window
             _config.CnfFolder = "";
             _config.CnfTag = "";
             _config.CnfCommunityTag = "";
+            _config.CnfCommunityInstalledAmd = null;
             _config.CnfAmdTag = "";
             CnfFolderOverride = "";
             _cnfExpanded = false;

@@ -10,6 +10,7 @@ public sealed class AppConfig
     public string FoxHoundTag { get; set; } = "";
     public string ReVIctoryTag { get; set; } = "";
     public string CnfTag { get; set; } = "";
+    public bool? CnfCommunityInstalledAmd { get; set; }
     public string CnfCommunityTag { get; set; } = "";
     public string CnfAmdTag { get; set; } = "";
     /// <summary>The community fix (gamingwithhomie/larp) applied to CNF's larp.exe; empty when none. Cleared when the normal runner is installed.</summary>
